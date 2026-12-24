@@ -1565,6 +1565,16 @@ class DeviceHub:
         )
         self._fire_device_event(event_type, payload)
 
+        # The doorbell uploads the picture to Tuya's cloud and reports a
+        # signed URL that expires after 60 s. Fetch it now and use it as the snapshot.
+        if payload["image_url"] and role == ROLE_DOORBELL_BUTTON:
+            self._spawn(
+                self._async_cloud_picture_for_event(payload),
+                f"cloud_picture_{self._device_id}_{counter}",
+                track=True,
+            )
+            return
+
         if dp_id not in self._snapshot_trigger_dps():
             return
 
@@ -1621,6 +1631,31 @@ class DeviceHub:
                 value if isinstance(value, (str, int, float, bool)) else str(value)
             ),
         }
+
+    async def _async_cloud_picture_for_event(self, payload: dict[str, Any]) -> None:
+        """Download the picture the doorbell uploaded for this press."""
+        try:
+            image = await self._async_fetch_still(payload["image_url"])
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # noqa: BLE001 - a failed fetch must not kill the hub
+            _LOGGER.warning("Could not fetch the doorbell picture: %s", err)
+            return
+        if not image or image[:2] != b"\xff\xd8":
+            _LOGGER.warning("The doorbell picture is not a JPEG (%s bytes)", len(image or b""))
+            return
+        stored = await self._async_store_snapshot(image)
+        if stored is None:
+            return
+        file_path, url = stored
+        self._last_snapshot_path = file_path
+        self._last_snapshot_url = url
+        _LOGGER.info("Doorbell picture saved: %s (url: %s)", file_path, url)
+        self._notify_snapshot_callbacks(url)
+        self._fire_device_event(
+            EVENT_SNAPSHOT_READY,
+            {**payload, "image_url": None, "snapshot_url": url, "snapshot_path": file_path},
+        )
 
     async def _async_snapshot_for_event(self, payload: dict[str, Any]) -> None:
         """Fetch the picture for an event that has already fired."""
@@ -2242,6 +2277,7 @@ class DeviceHub:
             self._decode_direct_url,
             self._decode_json_with_url,
             self._decode_base64_json,
+            self._decode_base64_url,
             self._decode_bucket_path,
         ]
         for decoder in decoders:
@@ -2308,6 +2344,19 @@ class DeviceHub:
                 if key in data:
                     return data[key]
         return None
+
+    @staticmethod
+    def _decode_base64_url(value: Any) -> str | None:
+        """Decode a base64-encoded plain URL (Tuya doorbell_pic)."""
+        if not isinstance(value, (str, bytes)) or len(value) < 20:
+            return None
+        try:
+            padded = value + b"=" * (-len(value) % 4) if isinstance(value, bytes) \
+                else value + "=" * (-len(value) % 4)
+            decoded = base64.b64decode(padded).decode("utf-8")
+        except Exception:  # noqa: BLE001 - not base64 text, the caller tries the next
+            return None
+        return decoded if decoded.startswith(("http://", "https://")) else None
 
     @staticmethod
     def _decode_bucket_path(value: Any) -> str | None:
@@ -2399,3 +2448,4 @@ class DeviceHub:
             return await runner(func, *args)
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, func, *args)
+

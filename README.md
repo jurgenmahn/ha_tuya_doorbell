@@ -637,11 +637,13 @@ device (empty read)` immediately after `Session key negotiation complete`.
 - **Protocol 3.1 and 3.2 are not supported.** You get a clear error rather than a
   failed connection. Those devices need a firmware update, or the cloud-based
   Tuya integration.
-- **The cloud photo from the Tuya app is not available.** That image is uploaded
-  to Tuya's servers and fetched from there; the local protocol does not carry it.
-  When a raw event payload happens to contain a URL it is passed through as
-  `image_url`, but it is not something to depend on. Snapshots come from the
-  camera's own RTSP stream.
+- **The cloud photo from the Tuya app is only available when the doorbell reports
+  its URL.** That image is uploaded to Tuya's servers; the local protocol carries
+  nothing but a link to it. Some doorbells report that link in a datapoint (Tuya's
+  `doorbell_pic`, a base64-encoded signed URL that stays valid for about a minute).
+  When the doorbell-button role is on such a datapoint, the picture is fetched
+  right away and stored like any other snapshot, so no RTSP stream is needed.
+  Otherwise snapshots come from the camera's own RTSP stream.
 - **No two-way audio and no chime playback.** Neither is implemented. Audio
   streams over the device's own RTSP/ONVIF endpoints, not over the datapoint
   protocol this integration speaks.

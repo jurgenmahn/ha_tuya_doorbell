@@ -1059,6 +1059,105 @@ class TestImageUrl:
         )
 
 
+SIGNED_PICTURE_URL = (
+    "https://bucket.s3.eu-central-1.amazonaws.com/path/pic.jpeg"
+    "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Expires=60&X-Amz-Signature=abc"
+)
+
+
+def _b64(text: str) -> str:
+    import base64 as b64
+
+    return b64.b64encode(text.encode()).decode()
+
+
+class TestBase64PictureUrl:
+    """The Tuya ``doorbell_pic`` datapoint is a base64-encoded plain URL."""
+
+    def test_a_base64_encoded_url_is_decoded(self, tmp_path):
+        hub = make_hub(tmp_path, profile=doorbell_profile())
+        definition = hub.definition_for(DOORBELL_DP)
+        assert (
+            hub.extract_image_url(_b64(SIGNED_PICTURE_URL), definition)
+            == SIGNED_PICTURE_URL
+        )
+
+    def test_bytes_and_missing_padding_are_handled(self, tmp_path):
+        hub = make_hub(tmp_path, profile=doorbell_profile())
+        definition = hub.definition_for(DOORBELL_DP)
+        encoded = _b64(SIGNED_PICTURE_URL).rstrip("=")
+        assert hub.extract_image_url(encoded.encode(), definition) == SIGNED_PICTURE_URL
+
+    def test_base64_text_that_is_not_a_url_is_ignored(self, tmp_path):
+        hub = make_hub(tmp_path, profile=doorbell_profile())
+        definition = hub.definition_for(DOORBELL_DP)
+        assert hub.extract_image_url(_b64("just some words, not a url"), definition) is None
+
+    def test_base64_json_still_wins(self, tmp_path):
+        hub = make_hub(tmp_path, profile=doorbell_profile())
+        definition = hub.definition_for(DOORBELL_DP)
+        wrapped = _b64(json.dumps({"imgUrl": "https://example.com/x.jpg"}))
+        assert hub.extract_image_url(wrapped, definition) == "https://example.com/x.jpg"
+
+
+class TestCloudPictureOnPress:
+    """A press that carries a picture URL stores that picture as the snapshot."""
+
+    def _hub(self, tmp_path, fetch):
+        hub = make_hub(
+            tmp_path,
+            profile=doorbell_profile(doorbell_button=DOORBELL_DP),
+            options={CONF_SNAPSHOT_PATH: str(tmp_path / "snaps")},
+        )
+        hub._async_fetch_still = fetch
+        return hub
+
+    @pytest.mark.asyncio
+    async def test_the_picture_is_fetched_and_stored(self, tmp_path):
+        urls = []
+
+        async def fetch(url):
+            urls.append(url)
+            return JPEG
+
+        hub = self._hub(tmp_path, fetch)
+        hub._handle_status_update({str(DOORBELL_DP): _b64(SIGNED_PICTURE_URL)})
+        await hub._config_entry.wait()
+
+        assert urls == [SIGNED_PICTURE_URL]
+        assert Path(hub.last_snapshot_path).read_bytes() == JPEG
+        ready = hub._hass.bus.payload(EVENT_SNAPSHOT_READY)
+        assert ready["snapshot_path"] == hub.last_snapshot_path
+        assert ready["image_url"] is None  # the signed URL is not kept around
+        # The camera is not asked for a second picture of the same press.
+        assert hub._snapshots.grabs == []
+
+    @pytest.mark.asyncio
+    async def test_a_failed_download_fires_no_snapshot_event(self, tmp_path):
+        async def fetch(url):
+            raise OSError("403 Forbidden")
+
+        hub = self._hub(tmp_path, fetch)
+        hub._handle_status_update({str(DOORBELL_DP): _b64(SIGNED_PICTURE_URL)})
+        await hub._config_entry.wait()
+
+        assert EVENT_BUTTON_PRESS in hub._hass.bus.names()
+        assert EVENT_SNAPSHOT_READY not in hub._hass.bus.names()
+        assert hub.last_snapshot_path is None
+
+    @pytest.mark.asyncio
+    async def test_something_that_is_not_a_jpeg_is_not_stored(self, tmp_path):
+        async def fetch(url):
+            return b"<html>expired</html>"
+
+        hub = self._hub(tmp_path, fetch)
+        hub._handle_status_update({str(DOORBELL_DP): _b64(SIGNED_PICTURE_URL)})
+        await hub._config_entry.wait()
+
+        assert EVENT_SNAPSHOT_READY not in hub._hass.bus.names()
+        assert hub.last_snapshot_path is None
+
+
 class TestProfileEnrichment:
     def test_stored_definitions_gain_the_new_fields(self, tmp_path):
         profile = DeviceProfile(device_id="dev123", firmware_version="4")

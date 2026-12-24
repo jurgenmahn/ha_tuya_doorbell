@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Doorbells that report their picture as a base64-encoded URL.** Tuya's
+  `doorbell_pic` datapoint (e.g. category `acc_ctrl_cam`, "Video Door Phone")
+  carries a plain signed S3 URL, base64-encoded rather than wrapped in JSON, so
+  `image_url` came back empty. It is now decoded, and when the datapoint holds
+  the doorbell-button role the picture is downloaded immediately (the URL expires
+  after about 60 seconds), stored as the snapshot and announced with the usual
+  snapshot-ready event, without asking the camera for a second picture.
+
 ## [3.10.1] - 2026-09-13
 
 ### Fixed
